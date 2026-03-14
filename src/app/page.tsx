@@ -20,6 +20,8 @@ export default function Home() {
   const handleGenerate = async (data: { 
     script: string; 
     prompt: string; 
+    url?: string;
+    level: number;
     audioData: string;
     audioMimeType: string;
     audioName: string;

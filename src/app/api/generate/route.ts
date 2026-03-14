@@ -8,8 +8,11 @@ import { buildBeatMapFromWhisperVerbose, type BeatMap } from "@/lib/beatSync";
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 
 interface GenerateRequest {
-  script: string;
-  prompt: string;
+  script?: string;
+  prompt?: string;
+  musicVibe?: string;
+  url?: string;
+  level?: 1 | 2 | 3 | 4 | 5; // 1: URL, 2: One-line, 3: Template, 4: Voice, 5: Paste
   audioData?: string;        // base64 encoded audio
   audioMimeType?: string;    // e.g. "audio/mp3"
 }
@@ -39,6 +42,66 @@ const TIMING_LIMITS: Record<string, [number, number]> = {
   scramble: [600, 1000],
   rippleOut: [550, 900],
 };
+
+const SEMANTIC_MOTION_DICTIONARY: Record<string, any> = {
+  // Physical Actions
+  "broken": { animationType: "splitWord", exitType: "letterExplode" },
+  "explode": { animationType: "zoomCrash", exitType: "letterExplode" },
+  "rise": { animationType: "floatUp" },
+  "fall": { animationType: "fadeDown" },
+  "shake": { animationType: "glitchBurst" },
+  "crash": { animationType: "implode" },
+  "spin": { animationType: "carousel" },
+  "melt": { animationType: "floatUp", letterAnimationType: "waveDown" },
+  "grow": { animationType: "zoomCrash", scale: 1.5 },
+  "shrink": { animationType: "implode", scale: 0.8 },
+  "fast": { animationType: "velocitySlam" },
+  "slow": { animationType: "floatUp" },
+  "now": { animationType: "stompSnap" },
+  "instant": { animationType: "stompSnap" },
+  "shatter": { animationType: "splitWord", exitType: "letterExplode" },
+  "bounce": { animationType: "elasticPop" },
+  "float": { animationType: "floatUp" },
+  "heavy": { animationType: "morphWeight", fontWeight: 900, scale: 1.1 },
+  "magic": { animationType: "dotMatrix", textColor: "#FFD700" },
+  "urgent": { animationType: "stompSnap", hardCut: true },
+
+  // Emotional Words
+  "love": { animationType: "heartbeat" },
+  "hate": { animationType: "glitchBurst", textColor: "#ff0000" },
+  "fear": { animationType: "glitchBurst", blur: 10 },
+  "strong": { animationType: "morphWeight", fontWeight: 900 },
+  "weak": { animationType: "morphWeight", fontWeight: 100 },
+  "loud": { animationType: "zoomCrash", scale: 1.4 },
+  "quiet": { animationType: "typingReveal", scale: 0.8 },
+
+  // Symbols
+  "₹": { animationType: "flipClock" },
+  "price": { animationType: "flipClock" },
+  "percent": { animationType: "flipClock" },
+  "%": { animationType: "flipClock" },
+};
+
+async function scrapeUrl(url: string) {
+  try {
+    const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; ScrollaBot/1.0)" } });
+    const html = await response.text();
+
+    // Extract basic meta tags
+    const title = html.match(/<title>(.*?)<\/title>/i)?.[1] || "";
+    const description = html.match(/<meta\s+name="description"\s+content="(.*?)"/i)?.[1] ||
+      html.match(/<meta\s+property="og:description"\s+content="(.*?)"/i)?.[1] || "";
+    const brandName = html.match(/<meta\s+property="og:site_name"\s+content="(.*?)"/i)?.[1] || "";
+
+    // Get colors if possible (very basic)
+    const brandColor = html.match(/#([a-fA-F0-9]{6})/)?.[0] || "#6366f1";
+
+    return { title, description, brandName, brandColor, raw: html.substring(0, 4000) };
+  } catch (e) {
+    console.error("URL Scraping failed:", e);
+    return null;
+  }
+}
 
 const VARIABLE_FONTS = [
   "Plus Jakarta Sans", "Inter", "DM Sans", "Outfit", "Nunito",
@@ -85,7 +148,21 @@ BEAT SYNC RULES (NON-NEGOTIABLE):
 → The cumulative scene start times in your JSON MUST match beat timestamps.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🔤 VARIABLE FONT SYSTEM — THE KEY TO SMOOTH WEIGHT MORPHING
+�️ HUMAN READABILITY & PACING — COGNITIVE LOAD IS LAW
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+1. MINIMUM TIME: Every scene MUST be on screen for at least 800ms.
+2. TEXT BUDGET: 
+   - 1-3 Letters: 800ms minimum
+   - 4-8 Letters: 1200ms minimum
+   - 9+ Letters: 1600ms minimum
+3. ANIMATION OVERHEAD: 
+   - If using "SplitWord" (Broken), add 600ms to the budget.
+   - If using "Scramble" or "Typing", add 400ms.
+4. BREATHING ROOM: Ensure a 200ms "hold" at the end of every animation before the scene exit starts.
+5. TRANSITION ORDER: 
+   - Intro Motion (Human eye tracks text) → Hold (Reading) → Outro Motion.
+   - For emotional choreography (Broken, Heartbeat), the "Meaning" animation must finish BEFORE the exit begins.
+�🔤 VARIABLE FONT SYSTEM — THE KEY TO SMOOTH WEIGHT MORPHING
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 TIER 1 — Ultra smooth variable (100-900 weight range):
@@ -497,17 +574,80 @@ START WITH { AND END WITH }
 
 export async function POST(req: Request) {
   try {
+    // ── STEP 0: Intelligent Input Level Handling ────────────────────────────
     const body: GenerateRequest = await req.json();
-    const { script, prompt, audioData, audioMimeType } = body;
+    let { script, prompt, musicVibe, url, level, audioData, audioMimeType } = body;
 
-    if (!script?.trim() || !prompt?.trim()) {
-      return NextResponse.json({ error: "Script and prompt are required." }, { status: 400 });
-    }
     if (!process.env.GROQ_API_KEY) {
       return NextResponse.json({ error: "GROQ_API_KEY missing." }, { status: 500 });
     }
-
     const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+
+    // LEVEL 1: URL Input
+    if (level === 1 && url) {
+      console.log(`🌐 Level 1: Scraping ${url}...`);
+      const scraped = await scrapeUrl(url);
+      if (scraped) {
+        console.log("🤖 Analyzing product page...");
+        const analysis = await groq.chat.completions.create({
+          model: "llama-3.3-70b-versatile",
+          messages: [{
+            role: "system",
+            content: "You are a Founder & Creative Director at a top-tier design agency. Extract brand intelligence and write a 12-scene kinetic typography script and creative visual prompt. If a USER_PROMPT or MUSIC_VIBE is provided, use it to anchor the artistic direction. Return as JSON: {script: string, prompt: string, brandColor: string}"
+          }, {
+            role: "user",
+            content: `URL CONTENT: ${scraped.raw}\nUSER_PROMPT: ${prompt || "None"}\nMUSIC_VIBE: ${musicVibe || "None"}`
+          }],
+          response_format: { type: "json_object" }
+        });
+        const res = JSON.parse(analysis.choices[0]?.message?.content || "{}");
+        script = res.script || script;
+        prompt = res.prompt || prompt;
+      }
+    }
+    // LEVEL 2: One-line Input
+    else if (level === 2 && script) {
+      console.log("⚡ Level 2: Expanding brief...");
+      const expansion = await groq.chat.completions.create({
+        model: "llama-3.3-70b-versatile",
+        messages: [{
+          role: "system",
+          content: "You are a Senior Creative Director. Expand this brief into a high-end 12-phrase kinetic script and visual prompt. If MUSIC_VIBE provided, set the rhythm accordingly. Return JSON: {script: string, prompt: string}"
+        }, {
+          role: "user",
+          content: `BRIEF: ${script}\nUSER_PROMPT: ${prompt || "None"}\nMUSIC_VIBE: ${musicVibe || "None"}`
+        }],
+        response_format: { type: "json_object" }
+      });
+      const res = JSON.parse(expansion.choices[0]?.message?.content || "{}");
+      script = res.script || script;
+      prompt = res.prompt || prompt;
+    }
+    // LEVEL 5: Manual / Paste (Prompt still optional, AI will refine if script provided)
+    else if (level === 5 && script && (!prompt || prompt.length < 5)) {
+      console.log("🎨 Level 5: Generating visual prompt for manual script...");
+      const pGen = await groq.chat.completions.create({
+        model: "llama-3.3-70b-versatile",
+        messages: [{
+          role: "system",
+          content: "Generate a professional kinetic typography visual prompt (lighting, motion, mood, colors) based on this script. Return JSON: {prompt: string}"
+        }, {
+          role: "user",
+          content: script
+        }],
+        response_format: { type: "json_object" }
+      });
+      const res = JSON.parse(pGen.choices[0]?.message?.content || "{}");
+      prompt = res.prompt;
+    }
+
+    if (!script?.trim()) {
+      return NextResponse.json({ error: "A script or product URL is required." }, { status: 400 });
+    }
+
+    // Ensure we always have a fallback prompt
+    prompt = prompt || "Clean modern professional kinetic typography";
+
 
     // ── STEP 1: Audio analysis via Whisper ──────────────────────────────────
     let beatMap: BeatMap;
@@ -664,6 +804,17 @@ function getLuminance(rgb: { r: number, g: number, b: number }): number {
   return (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
 }
 
+function getSemanticOverride(text: string): any | null {
+  const clean = text.toLowerCase().replace(/[^a-z0-9₹%]/g, "");
+  // Check for direct match or substring match (e.g. "broke" in "broken")
+  for (const key in SEMANTIC_MOTION_DICTIONARY) {
+    if (clean === key || (clean.length > 3 && key.startsWith(clean)) || (key.length > 3 && clean.startsWith(key))) {
+      return SEMANTIC_MOTION_DICTIONARY[key];
+    }
+  }
+  return null;
+}
+
 function postProcess(
   blueprint: any,
   beatMap: BeatMap,
@@ -706,10 +857,25 @@ function postProcess(
   scenes = scenes.map((scene: any, i: number) => {
     const type = (scene.animationType || "elasticPop").toLowerCase();
 
-    // Enforce timing limits
+    // 🧠 HUMAN READABILITY CALCULATION
+    const totalChars = scene.words?.reduce((acc: number, w: any) => acc + (w.text || "").length, 0) || 0;
+
+    // Base duration: 1000ms floor + 85ms per character (Average reading speed for kinetic)
+    let minDuration = 1000 + (totalChars * 85);
+
+    // Extra time for emotional choreography / complex reveals
+    const isComplex = ["splitWord", "scramble", "typingreveal", "typing", "flipclock", "carousel"].includes(scene.animationType);
+    if (isComplex) {
+      minDuration += 800; // Give nearly 1 full second extra for the effect
+    }
+
+    // Always prefer AI suggested duration if it's already longer, otherwise use our floor
+    scene.durationMs = Math.max(minDuration, scene.durationMs || 1000);
+
+    // Enforce timing limits from global dictionary
     const lim = TIMING_LIMITS[type] || TIMING_LIMITS[scene.animationType];
     if (lim) {
-      scene.durationMs = Math.max(lim[0], Math.min(lim[1], scene.durationMs || 600));
+      scene.durationMs = Math.max(lim[0], Math.min(lim[1], scene.durationMs));
     }
 
     // Beat-snap Tier 1 stomp scenes
@@ -767,8 +933,19 @@ function postProcess(
         if (!w.exitType) w.exitType = isHard ? "hardCut" : "blurOut";
         if (!w.exitDelay) w.exitDelay = isHard ? 1.0 : 0.72;
 
-        // Ensure keyframes exist — inject defaults if missing
-        if (!w.keyframes || w.keyframes.length < 2) {
+        // 🧠 SEMANTIC MOTION OVERRIDE
+        const override = getSemanticOverride(w.text || "");
+        if (override) {
+          Object.assign(w, override);
+          // If splitWord, we usually want to split the text if it hasn't been split
+          if (override.animationType === "splitWord" && !w.text.includes("-") && w.text.length > 4) {
+            const mid = Math.floor(w.text.length / 2);
+            w.text = w.text.slice(0, mid) + "-" + w.text.slice(mid);
+          }
+        }
+
+        // Ensure keyframes exist — inject defaults if missing (after override potentially changed type)
+        if (!w.keyframes || w.keyframes.length < 2 || override) {
           w.keyframes = getDefaultKeyframes(w.animationType || type);
         }
 

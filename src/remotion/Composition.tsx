@@ -223,6 +223,12 @@ function fallbackAnim(t: number, type: string): React.CSSProperties {
       return { opacity:il(t,[0,0.10,1],[0,1,1]), transform:`scale(${il(t,[0,0.28,0.55,1],[1,1.05,0.98,1],E.spring)})`, letterSpacing:`${il(t,[0,0.28,0.55,1],[120,8,-3,-2])}px`, fontWeight:900, willChange:"transform,opacity" };
     case "scramble":
       return { opacity:il(t,[0,0.20,1],[0.3,1,1]), transform:`scale(${il(t,[0,0.40,0.65,1],[0.92,1.02,0.99,1],E.spring)}) rotate(${il(t,[0,0.40,0.65,1],[-12,3,-1,0])}deg)`, filter:`blur(${il(t,[0,0.40,1],[8,0,0])}px)`, letterSpacing:`${il(t,[0,0.40,1],[15,2,-2])}px`, fontWeight:Math.round(il(t,[0,0.40,1],[400,800,900])), willChange:"transform,opacity,filter" };
+    case "heartbeat": {
+      const p = Math.sin(t * Math.PI * 5) * 0.15 * Math.max(0, 1 - t * 1.5);
+      return { opacity: 1, transform: `scale(${1 + p})`, fontWeight: 900, willChange: "transform" };
+    }
+    case "splitword":
+      return { opacity: il(t, [0, 0.1, 1], [0, 1, 1]), willChange: "opacity" };
     default:
       return { opacity:il(t,[0,0.35,1],[0,1,1]), transform:`translateY(${il(t,[0,1],[40,0],E.smooth)}px)`, willChange:"transform,opacity" };
   }
@@ -280,7 +286,7 @@ function layoutCSS(layout = "center", isStacked = false): React.CSSProperties {
     case "topRight":    return { ...base, top:"8%",    left:0, right:0, justifyContent:"flex-end",   alignItems:"flex-start" };
     case "bottomLeft":  return { ...base, bottom:"8%", left:0, right:0, justifyContent:"flex-start", alignItems:"flex-end" };
     case "bottomRight": return { ...base, bottom:"8%", left:0, right:0, justifyContent:"flex-end",   alignItems:"flex-end" };
-    default:            return { ...base, inset:0, justifyContent:"center", alignItems:"center" };
+    default:            return { ...base, inset:0, display:"flex", justifyContent:"center", alignItems:"center" };
   }
 }
 
@@ -526,6 +532,78 @@ const HighlightGlow: React.FC<{ color: string; progress: number }> = ({ color, p
   );
 };
 
+const SplitWord: React.FC<{ word: Word; theme: Theme; isStacked?: boolean }> = ({ word, theme, isStacked }) => {
+  const frame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const delay = Math.round(((word.delayMs ?? 0) / 1000) * fps);
+  const totF = Math.max(Math.round((word.durationMs / 1000) * fps), 6);
+  if (frame < delay) return null;
+  const t = Math.min((frame - delay) / totF, 1.0);
+  
+  // ── Exit logic ─────────────────────────────────────────────────────────────
+  const ed = word.exitDelay ?? 0.85; // Default to late exit for emotional words
+  const tEx = t >= ed ? (t - ed) / Math.max(1 - ed, 0.001) : 0;
+  const ex = tEx > 0 ? exitStyle(tEx, word.exitType || "blurOut") : {};
+
+  // ── Staged Animation ───────────────────────────────────────────────────────
+  // 1. Entrance (0.0 -> 0.25)
+  const entProgress = il(t, [0, 0.25], [0, 1], E.smooth);
+  const entOp = il(entProgress, [0, 1], [0, 1]);
+  const entY  = il(entProgress, [0, 1], [40, 0], E.spring);
+  
+  // 2. The "Emotional Break" (0.45 -> 0.75)
+  const breakProgress = il(t, [0.45, 0.75], [0, 1], E.spring);
+  
+  const parts = (word.text || "").split("-");
+  const left = parts[0] || "";
+  const right = parts[1] || "";
+  
+  const spread  = il(breakProgress, [0, 1], [0, 100], E.spring);
+  const rotateL = il(breakProgress, [0, 1], [0, -15], E.spring);
+  const rotateR = il(breakProgress, [0, 1], [0, 15], E.spring);
+
+  const opacity = ex.opacity !== undefined ? entOp * (ex.opacity as number) : entOp;
+  const filter = ex.filter || "none";
+  const transform = ex.transform || `translateY(${entY}px)`;
+
+  return (
+    <div style={{ 
+      ...layoutCSS(word.layout, isStacked), 
+      display: "flex", 
+      justifyContent: "center", 
+      alignItems: "center", 
+      gap: spread, 
+      opacity,
+      filter,
+      transform,
+      willChange: "transform, opacity, filter"
+    }}>
+      <span style={{ 
+        fontFamily: fontStack(theme.fontFamily), 
+        fontSize: word.fontSize, 
+        fontWeight: 900, 
+        color: word.textColor, 
+        textTransform: "uppercase", 
+        transform: `rotate(${rotateL}deg)`, 
+        willChange: "transform" 
+      }}>
+        {left}
+      </span>
+      <span style={{ 
+        fontFamily: fontStack(theme.fontFamily), 
+        fontSize: word.fontSize, 
+        fontWeight: 900, 
+        color: word.textColor, 
+        textTransform: "uppercase", 
+        transform: `rotate(${rotateR}deg)`, 
+        willChange: "transform" 
+      }}>
+        {right}
+      </span>
+    </div>
+  );
+};
+
 // ─── UNIVERSAL WORD RENDERER ──────────────────────────────────────────────────
 
 const WordRenderer: React.FC<{ word: Word; theme: Theme; sceneF: number; isStacked?: boolean }> = ({ word, theme, sceneF, isStacked }) => {
@@ -537,8 +615,9 @@ const WordRenderer: React.FC<{ word: Word; theme: Theme; sceneF: number; isStack
   // Delegate to specialized renderers
   if (wt === "typingreveal") return <Typewriter word={word} theme={theme} isStacked={isStacked} />;
   if (wt === "rollingtext")  return <RollingText word={word} theme={theme} sceneF={sceneF} />;
-  if (wt === "maskreveal" || wt === "maskreveale") return <MaskReveal word={word} theme={theme} isStacked={isStacked} />;
+  if (wt === "maskreveal") return <MaskReveal word={word} theme={theme} isStacked={isStacked} />;
   if (wt === "carousel" || wt === "flipclock")     return <CarouselFlip word={word} theme={theme} isStacked={isStacked} />;
+  if (wt === "splitword" && word.text.includes("-")) return <SplitWord word={word} theme={theme} isStacked={isStacked} />;
 
   const delay = Math.round(((word.delayMs ?? 0) / 1000) * fps);
   const wordF = Math.max(Math.round((word.durationMs / 1000) * fps), 6);
@@ -567,8 +646,8 @@ const WordRenderer: React.FC<{ word: Word; theme: Theme; sceneF: number; isStack
   // ── Per-letter mode ───────────────────────────────────────────────────────
   const latType    = word.letterAnimationType || "none";
   const stagger    = word.letterStagger ?? 0;
-  const noLetter   = ["stompsnap","glitchburst","rollingtext","maskreveal","maskreveale","typingreveal","carousel","flipclock"].includes(wt);
-  const useLetters = latType !== "none" && !noLetter;
+  const skipLetterAnim = ["stompsnap", "glitchburst", "rollingtext", "maskreveal", "typingreveal", "carousel", "flipclock"].includes(wt);
+  const useLetters = latType !== "none" && !skipLetterAnim;
 
   const isInfinite = wt === "infinitezoom";
   const offsetY    = word.stackOffsetY ?? 0;
